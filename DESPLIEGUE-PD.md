@@ -5,6 +5,12 @@ VPS2**, ni uno más. Si hace falta tocar el backend de Evolution, se toca **aqu�
 compila y se despliega. **Nunca se edita el `dist` del servidor a mano** (ya pasó una vez, el 3 sep
 2026, y por eso existe este documento).
 
+🔴 **Al actualizar Evolution de versión, mirar antes qué parches ya aceptó el oficial**: los PR que se le mandan (desde el 14
+dic 2026, del #2871 al #2876), qué arregla cada uno y en qué se diferencia de nuestro commit, en el § 20 de
+`Documentacion/REFERENCIA - Los parches propios de Evolution API y del Manager (inventario y mantenimiento, 8 sep 2026).md`
+(carpeta de la agencia). Se trabajan en otra copia, `/home/lu/Proyectos/evolution-api-pr` (un `git worktree` de este mismo
+repo sobre el `develop` oficial): **esta rama no se toca para eso**.
+
 ## Qué lleva encima del tag
 
 | Commit | Qué arregla |
