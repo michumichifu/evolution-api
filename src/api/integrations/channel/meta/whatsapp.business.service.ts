@@ -35,6 +35,8 @@ import { appendFileSync, mkdirSync } from 'fs';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
 
+import { contenidoEditado, destinatarioDelEco, ecoEncendido, ecosDe } from './ecos-telefono';
+
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
     public readonly configService: ConfigService,
@@ -47,6 +49,21 @@ export class BusinessStartupService extends ChannelStartupService {
   ) {
     super(configService, eventEmitter, prismaRepository, chatwootCache);
   }
+
+  /** Los tipos de mensaje de Meta que se saben guardar, tanto si los escribe el paciente como si los escribe la clínica. */
+  private static readonly TIPOS_DE_MENSAJE = new Set([
+    'text',
+    'image',
+    'video',
+    'audio',
+    'document',
+    'sticker',
+    'location',
+    'contacts',
+    'interactive',
+    'button',
+    'reaction',
+  ]);
 
   public stateConnection: wa.StateConnection = { state: 'open' };
 
@@ -184,34 +201,7 @@ export class BusinessStartupService extends ChannelStartupService {
       const bsuidMeta = content.messages
         ? content.messages[0].from_user_id || content.contacts?.[0]?.user_id
         : content.statuses[0]?.recipient_user_id;
-      let senderJid = createJid(telefonoMeta || bsuidMeta);
-
-      // 🔴 PARCHE PD (15 oct 2026): QUIEN EMPEZÓ CON EL NÚMERO OCULTO SIGUE SIENDO LA MISMA PERSONA.
-      // Meta manda a TODOS su identificador fijo (`user_id`, `DO.1148659354160225`) y, si lo tiene visible, el
-      // teléfono (`from`). A Maricela (Dento Estetic, campaña de prótesis) le llegó primero solo el
-      // identificador: Evolution abrió el chat con él y en Chatwoot nació «Mary» sin teléfono. Cuando le
-      // escribimos a su teléfono (la confirmación de Panel Dental, por QR) Meta empezó a mandar también el
-      // `from`, Evolution cambió a ese número y su «Ok gracias» abrió OTRO contacto y otra conversación. Ahora:
-      // si ya hay mensajes de esta instancia con su identificador fijo, se sigue con él aunque llegue el teléfono.
-      // A quien escribió siempre con el número visible no le cambia nada: no tiene mensajes con el identificador.
-      // 🔴 18 oct 2026: cuenta solo lo que ESCRIBIÓ la persona, y su PRIMER mensaje. Antes bastaba cualquier mensaje
-      // con el identificador, también uno nuestro: la plantilla de prueba que se le mandó a Luis a su identificador
-      // (13:45) lo pasó a él entero, con número visible desde siempre, y el seguimiento de Vicky dejó de verlo.
-      if (telefonoMeta && bsuidMeta) {
-        const jidFijo = createJid(bsuidMeta);
-        const primeroDe = (jid: string) =>
-          this.prismaRepository.message.findFirst({
-            where: {
-              instanceId: this.instanceId,
-              AND: [{ key: { path: ['remoteJid'], equals: jid } }, { key: { path: ['fromMe'], equals: false } }],
-            },
-            orderBy: { messageTimestamp: 'asc' },
-            select: { messageTimestamp: true },
-          });
-        const [conIdentificador, conTelefono] = await Promise.all([primeroDe(jidFijo), primeroDe(senderJid)]);
-        if (conIdentificador && (!conTelefono || conIdentificador.messageTimestamp < conTelefono.messageTimestamp))
-          senderJid = jidFijo;
-      }
+      const senderJid = await this.jidDeLaPersona(telefonoMeta, bsuidMeta);
       this.phoneNumber = senderJid;
 
       await this.eventHandler(content, senderJid);
@@ -219,6 +209,149 @@ export class BusinessStartupService extends ChannelStartupService {
       this.logger.error(error);
       throw new InternalServerErrorException(error?.toString());
     }
+  }
+
+  private async jidDeLaPersona(telefono?: string, bsuid?: string): Promise<string> {
+    let senderJid = createJid(telefono || bsuid);
+
+    // 🔴 PARCHE PD (15 oct 2026): QUIEN EMPEZÓ CON EL NÚMERO OCULTO SIGUE SIENDO LA MISMA PERSONA.
+    // Meta manda a TODOS su identificador fijo (`user_id`, `DO.1148659354160225`) y, si lo tiene visible, el
+    // teléfono (`from`). A Maricela (Dento Estetic, campaña de prótesis) le llegó primero solo el
+    // identificador: Evolution abrió el chat con él y en Chatwoot nació «Mary» sin teléfono. Cuando le
+    // escribimos a su teléfono (la confirmación de Panel Dental, por QR) Meta empezó a mandar también el
+    // `from`, Evolution cambió a ese número y su «Ok gracias» abrió OTRO contacto y otra conversación. Ahora:
+    // si ya hay mensajes de esta instancia con su identificador fijo, se sigue con él aunque llegue el teléfono.
+    // A quien escribió siempre con el número visible no le cambia nada: no tiene mensajes con el identificador.
+    // 🔴 18 oct 2026: cuenta solo lo que ESCRIBIÓ la persona, y su PRIMER mensaje. Antes bastaba cualquier mensaje
+    // con el identificador, también uno nuestro: la plantilla de prueba que se le mandó a Luis a su identificador
+    // (13:45) lo pasó a él entero, con número visible desde siempre, y el seguimiento de Vicky dejó de verlo.
+    if (telefono && bsuid) {
+      const jidFijo = createJid(bsuid);
+      const primeroDe = (jid: string) =>
+        this.prismaRepository.message.findFirst({
+          where: {
+            instanceId: this.instanceId,
+            AND: [{ key: { path: ['remoteJid'], equals: jid } }, { key: { path: ['fromMe'], equals: false } }],
+          },
+          orderBy: { messageTimestamp: 'asc' },
+          select: { messageTimestamp: true },
+        });
+      const [conIdentificador, conTelefono] = await Promise.all([primeroDe(jidFijo), primeroDe(senderJid)]);
+      if (conIdentificador && (!conTelefono || conIdentificador.messageTimestamp < conTelefono.messageTimestamp))
+        senderJid = jidFijo;
+    }
+    return senderJid;
+  }
+
+  /**
+   * 🔴 PARCHE PD (29 dic 2026): LO QUE LA CLÍNICA ESCRIBE DESDE SU TELÉFONO (ver `ecos-telefono.ts`).
+   * Es un mensaje NUESTRO: entra por el mismo camino que los demás, pero como saliente, y en Chatwoot lleva la marca
+   * "Enviado de forma externa". No se reenvía al paciente: el `source_id` "WAID:" corta la vuelta en `receiveWebhook`.
+   */
+  public async recibirEcosDelTelefono(content: any): Promise<void> {
+    const ecos = ecosDe(content);
+    if (!ecos.length) return;
+
+    if (!ecoEncendido(this.instance.name)) {
+      this.logger.info(`${ecos.length} mensaje(s) del teléfono sin pasar: "${this.instance.name}" no está encendida`);
+      return;
+    }
+
+    await this.loadChatwoot();
+    const database = this.configService.get<Database>('DATABASE');
+    const settings = await this.findSettings();
+
+    for (const eco of ecos) {
+      try {
+        const { telefono, bsuid, ficha } = destinatarioDelEco(eco, content.contacts);
+        if (!telefono && !bsuid) {
+          this.logger.warn(`Mensaje del teléfono sin destinatario, no se puede colocar: ${eco?.id}`);
+          continue;
+        }
+
+        const jid = await this.jidDeLaPersona(telefono, bsuid);
+
+        if (eco.type === 'revoke') {
+          await this.borradoEnElTelefono(eco, jid);
+        } else if (eco.type === 'edit') {
+          await this.editadoEnElTelefono(eco, jid);
+        } else if (!BusinessStartupService.TIPOS_DE_MENSAJE.has(eco.type)) {
+          this.logger.warn(`Tipo de mensaje del teléfono no reconocido: ${eco.type} (${eco.id})`);
+        } else if (await this.mensajePorId(eco.id)) {
+          this.logger.info(`Mensaje del teléfono repetido, ya estaba: ${eco.id}`);
+        } else {
+          const recibido = { ...content, contacts: ficha ? [ficha] : undefined, messages: [eco], statuses: undefined };
+          await this.messageHandle(recibido, database, settings, jid, true);
+        }
+      } catch (error) {
+        this.logger.error(`Mensaje del teléfono ${eco?.id}: ${error?.message ?? error}`);
+      }
+    }
+  }
+
+  private mensajePorId(id: string) {
+    return this.prismaRepository.message.findFirst({
+      where: { instanceId: this.instanceId, key: { path: ['id'], equals: id } },
+    });
+  }
+
+  /** Editado en el teléfono: igual que por QR, en Chatwoot entra debajo como "Mensaje editado", citando el original. */
+  private async editadoEnElTelefono(eco: any, jid: string) {
+    const original = await this.mensajePorId(eco.edit?.original_message_id);
+    const contenido = contenidoEditado(eco);
+    if (!original || !contenido) return;
+
+    const editado = {
+      key: { ...(original.key as any), remoteJid: (original.key as any)?.remoteJid ?? jid },
+      editedMessage: contenido,
+    };
+
+    if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+      await this.chatwootService.eventWhatsapp(
+        'messages.edit',
+        { instanceName: this.instance.name, instanceId: this.instanceId },
+        editado,
+      );
+    }
+    this.sendDataWebhook(Events.MESSAGES_EDITED, editado);
+
+    await this.prismaRepository.message.update({
+      where: { id: original.id },
+      data: { message: contenido, status: 'EDITED' },
+    });
+    await this.apuntarCambioDelTelefono(original, editado.key.remoteJid, 'EDITED');
+  }
+
+  /** Borrado en el teléfono: igual que por QR, se borra también en Chatwoot (`CHATWOOT_MESSAGE_DELETE`). */
+  private async borradoEnElTelefono(eco: any, jid: string) {
+    const original = await this.mensajePorId(eco.revoke?.original_message_id);
+    if (!original) return;
+
+    const key = { ...(original.key as any), remoteJid: (original.key as any)?.remoteJid ?? jid };
+    this.sendDataWebhook(Events.MESSAGES_DELETE, key);
+    await this.apuntarCambioDelTelefono(original, key.remoteJid, 'DELETED');
+
+    if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+      await this.chatwootService.eventWhatsapp(
+        Events.MESSAGES_DELETE,
+        { instanceName: this.instance.name, instanceId: this.instanceId },
+        { key },
+      );
+    }
+  }
+
+  private async apuntarCambioDelTelefono(original: any, remoteJid: string, estado: 'EDITED' | 'DELETED') {
+    await this.prismaRepository.messageUpdate.create({
+      data: {
+        messageId: original.id,
+        keyId: original.key?.id,
+        remoteJid,
+        fromMe: true,
+        participant: remoteJid,
+        status: estado,
+        instanceId: this.instanceId,
+      },
+    });
   }
 
   private async downloadMediaMessage(message: any) {
@@ -314,7 +447,12 @@ export class BusinessStartupService extends ChannelStartupService {
       ctwaClid: r.ctwa_clid || '',
       greetingMessageBody: r.welcome_message?.text || '',
     };
-    return anuncio.sourceUrl || anuncio.sourceId || anuncio.title || anuncio.body || anuncio.ctwaClid || anuncio.sourceType
+    return anuncio.sourceUrl ||
+      anuncio.sourceId ||
+      anuncio.title ||
+      anuncio.body ||
+      anuncio.ctwaClid ||
+      anuncio.sourceType
       ? anuncio
       : null;
   }
@@ -506,13 +644,21 @@ export class BusinessStartupService extends ChannelStartupService {
     return messageType;
   }
 
-  protected async messageHandle(received: any, database: Database, settings: any, senderJid: string) {
+  protected async messageHandle(
+    received: any,
+    database: Database,
+    settings: any,
+    senderJid: string,
+    // PD (29 dic 2026): lo escribió la clínica desde su teléfono (`recibirEcosDelTelefono`): sale, no entra.
+    delTelefono = false,
+  ) {
     try {
       let messageRaw: any;
       let pushName: any;
 
       // PD: un contacto puede venir sin `profile`, y reventaba con «Cannot read properties of undefined (reading 'name')».
-      if (received.contacts) pushName = received.contacts[0]?.profile?.name;
+      // Y en lo que escribe la clínica desde el teléfono, la ficha es la del PACIENTE: no es quien firma.
+      if (received.contacts && !delTelefono) pushName = received.contacts[0]?.profile?.name;
 
       if (received.messages) {
         const message = received.messages[0];
@@ -526,7 +672,7 @@ export class BusinessStartupService extends ChannelStartupService {
         const key = {
           id: message.id,
           remoteJid: senderJid,
-          fromMe: message.from === received.metadata.phone_number_id,
+          fromMe: delTelefono || message.from === received.metadata.phone_number_id,
           ...(usuarioCloud ? { remoteJidUsername: usuarioCloud } : {}),
         };
 
@@ -800,10 +946,12 @@ export class BusinessStartupService extends ChannelStartupService {
         // integración con Chatwoot, el chat del Manager y los webhooks a n8n lo recogen igual para los
         // dos canales. Luis: «Eso es importante saberlo para saber sobre qué responderle».
         const anuncio = this.anuncioDeReferral(message.referral);
-        this.apuntarAnuncioPerdido(received, message, anuncio);
+        if (!delTelefono) this.apuntarAnuncioPerdido(received, message, anuncio);
         if (anuncio && messageRaw) {
           messageRaw.contextInfo = { ...(messageRaw.contextInfo || {}), externalAdReply: anuncio };
         }
+
+        if (delTelefono && messageRaw) messageRaw.status = status[2];
 
         if (this.localSettings.readMessages) {
           // await this.client.readMessages([received.key]);
@@ -853,6 +1001,9 @@ export class BusinessStartupService extends ChannelStartupService {
             data: { ...messageRaw, message: contenido },
           });
         }
+
+        // Lo de abajo pone al día la ficha con el nombre de quien ESCRIBE, y aquí quien escribe es la clínica.
+        if (delTelefono) return;
 
         const contact = await this.prismaRepository.contact.findFirst({
           where: { instanceId: this.instanceId, remoteJid: key.remoteJid },
@@ -1072,19 +1223,7 @@ export class BusinessStartupService extends ChannelStartupService {
         const message = content.messages[0];
         this.logger.log(`Tipo de mensaje recibido: ${message.type}`);
 
-        if (
-          message.type === 'text' ||
-          message.type === 'image' ||
-          message.type === 'video' ||
-          message.type === 'audio' ||
-          message.type === 'document' ||
-          message.type === 'sticker' ||
-          message.type === 'location' ||
-          message.type === 'contacts' ||
-          message.type === 'interactive' ||
-          message.type === 'button' ||
-          message.type === 'reaction'
-        ) {
+        if (BusinessStartupService.TIPOS_DE_MENSAJE.has(message.type)) {
           await this.messageHandle(content, database, settings, senderJid);
         } else {
           this.logger.warn(`Tipo de mensaje no reconocido: ${message.type}`);

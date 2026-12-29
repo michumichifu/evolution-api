@@ -4,6 +4,7 @@ import { Logger } from '@config/logger.config';
 import axios from 'axios';
 
 import { ChannelController, ChannelControllerInterface } from '../channel.controller';
+import { esAvisoDeEcos } from './ecos-telefono';
 import { CAMPOS_AVISO_CUENTA } from './salud-meta';
 import { SaludMetaService } from './salud-meta.service';
 
@@ -48,10 +49,53 @@ export class MetaController extends ChannelController implements ChannelControll
     return apuntados;
   }
 
+  /**
+   * PD 2026-12-29: lo que la clínica escribe desde su teléfono llega en `smb_message_echoes` (ver `ecos-telefono.ts`).
+   * Va por su cuenta: `connectToWhatsapp` espera `messages` o `statuses` y con esto reventaba. Se atienden todos los
+   * cambios del aviso, no solo el primero, y uno detrás de otro para que salgan en su orden. No se espera a que terminen:
+   * a Meta se le contesta enseguida, igual que con los mensajes.
+   * Devuelve el aviso SIN esos cambios, para que lo demás siga exactamente por el camino de siempre.
+   */
+  private apartarEcosDelTelefono(data: any): any {
+    const entradas = Array.isArray(data?.entry) ? data.entry : [];
+    const cambiosDe = (entry: any) => (Array.isArray(entry?.changes) ? entry.changes : []);
+    const ecos = entradas.flatMap((entry: any) => cambiosDe(entry).filter(esAvisoDeEcos));
+    if (!ecos.length) return data;
+
+    this.pasarEcosDelTelefono(ecos).catch((error) =>
+      this.logger.error(`Ecos del teléfono: ${error?.message ?? error}`),
+    );
+
+    return {
+      ...data,
+      entry: entradas
+        .map((entry: any) => ({ ...entry, changes: cambiosDe(entry).filter((c: any) => !esAvisoDeEcos(c)) }))
+        .filter((entry: any) => entry.changes.length),
+    };
+  }
+
+  private async pasarEcosDelTelefono(cambios: any[]) {
+    for (const cambio of cambios) {
+      const numberId = cambio.value?.metadata?.phone_number_id;
+      const instance = numberId
+        ? await this.prismaRepository.instance.findFirst({ where: { number: numberId } })
+        : undefined;
+      const canal = instance ? this.waMonitor.waInstances[instance.name] : undefined;
+
+      if (!canal?.recibirEcosDelTelefono) {
+        this.logger.warn(`Ecos del teléfono: no hay una instancia de la Cloud API para el número ${numberId ?? '?'}`);
+        continue;
+      }
+
+      await canal.recibirEcosDelTelefono(cambio.value);
+    }
+  }
+
   integrationEnabled: boolean;
 
-  public async receiveWebhook(data: any) {
-    if (data.object === 'whatsapp_business_account') {
+  public async receiveWebhook(aviso: any) {
+    if (aviso.object === 'whatsapp_business_account') {
+      const data = this.apartarEcosDelTelefono(aviso);
       const avisosSinNumero = this.apuntarAvisosDeCuenta(data);
 
       if (data.entry[0]?.changes[0]?.field === 'message_template_status_update') {
