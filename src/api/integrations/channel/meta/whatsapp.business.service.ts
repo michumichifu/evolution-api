@@ -253,7 +253,7 @@ export class BusinessStartupService extends ChannelStartupService {
     if (!ecos.length) return;
 
     if (!ecoEncendido(this.instance.name)) {
-      this.logger.info(`${ecos.length} mensaje(s) del teléfono sin pasar: "${this.instance.name}" no está encendida`);
+      this.logger.info(`${ecos.length} mensaje(s) del teléfono sin pasar: "${this.instance.name}" está apagada`);
       return;
     }
 

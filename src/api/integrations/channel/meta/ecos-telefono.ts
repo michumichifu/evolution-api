@@ -9,12 +9,14 @@
  * contesta en su teléfono". Medido en Zenithe con las dos conexiones a la vez (2 nov a 6 dic 2026): 10.625 mensajes
  * de la clínica por el QR y ninguno por la API.
  *
- * 🔴 SE ENCIENDE NÚMERO A NÚMERO, en el volumen de instancias, y se relee solo (no pide reiniciar):
+ * 🔴 TODOS LOS NÚMEROS NACEN ENCENDIDOS. Luis, 30 dic 2026: "eso hay que activarlo siempre en cualquier teléfono/número
+ * que vinculemos a Cloud API". Si algún día hay que apagar uno, se apunta en el volumen de instancias y se relee solo (no
+ * pide reiniciar):
  *
- *     /evolution/instances/pd-ecos-telefono.json   ->   { "instancias": ["Zenithe 1 - API"] }
+ *     /evolution/instances/pd-ecos-telefono.json   ->   { "apagadas": ["Zenithe 1 - API"] }
  *
- * Sin el archivo no hay ninguno encendido. No es un capricho: en un número con bot, un mensaje firmado por una persona
- * calla al bot 72 horas con ese paciente, así que encenderlo ahí lo decide Luis.
+ * Lo que hay que saber en un número con bot: un mensaje escrito por una persona calla al bot 72 horas con ese paciente,
+ * igual que si lo hubiera escrito desde Chatwoot.
  *
  * 🔴 Y hace falta la otra mitad: que la app de Meta esté suscrita al campo `smb_message_echoes` (App Dashboard ->
  * WhatsApp -> Configuración -> campos del webhook). Sin eso Meta no manda nada y aquí no falla nada.
@@ -31,30 +33,31 @@ const SE_RELEE_CADA_MS = 30_000;
 
 const logger = new Logger('EcosTelefono');
 
-let memoria: { ruta: string; hasta: number; instancias: Set<string> } | undefined;
+let memoria: { ruta: string; hasta: number; apagadas: Set<string> } | undefined;
 
 /** ¿Este número pasa a Chatwoot lo que la clínica escribe desde su teléfono? */
 export function ecoEncendido(instancia: string, dir: string = INSTANCE_DIR, ahora: number = Date.now()): boolean {
   const ruta = join(dir, ARCHIVO);
 
   if (!memoria || memoria.ruta !== ruta || memoria.hasta <= ahora) {
-    let instancias = new Set<string>();
+    let apagadas = new Set<string>();
     try {
-      const lista = JSON.parse(readFileSync(ruta, 'utf8'))?.instancias;
-      if (!Array.isArray(lista)) throw new Error('falta la lista "instancias"');
-      instancias = new Set(lista.map(String));
+      // Sin la lista no hay ninguna apagada. Es también el caso del archivo de antes, que decía cuáles se encendían.
+      const lista = JSON.parse(readFileSync(ruta, 'utf8'))?.apagadas ?? [];
+      if (!Array.isArray(lista)) throw new Error('"apagadas" tiene que ser una lista');
+      apagadas = new Set(lista.map(String));
     } catch (error) {
-      // Que no exista es lo normal: nadie encendido. Si existe y no se entiende (a medio escribir, una coma de más), se
-      // avisa y se sigue con lo último que se leyó bien, para que una errata no apague los números en silencio.
+      // Que no exista es lo normal: todos encendidos. Si existe y no se entiende (a medio escribir, una coma de más), se
+      // avisa y se sigue con lo último que se leyó bien, para que una errata no encienda en silencio uno apagado.
       if (error?.code !== 'ENOENT') {
         logger.warn(`No se pudo leer ${ruta}: ${error?.message ?? error}`);
-        if (memoria?.ruta === ruta) instancias = memoria.instancias;
+        if (memoria?.ruta === ruta) apagadas = memoria.apagadas;
       }
     }
-    memoria = { ruta, hasta: ahora + SE_RELEE_CADA_MS, instancias };
+    memoria = { ruta, hasta: ahora + SE_RELEE_CADA_MS, apagadas };
   }
 
-  return memoria.instancias.has(instancia);
+  return !memoria.apagadas.has(instancia);
 }
 
 /** Los mensajes que trae el aviso. El campo se llama `smb_message_echoes` y la lista, `message_echoes`. */

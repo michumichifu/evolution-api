@@ -68,33 +68,40 @@ after(() => {
   setTimeout(() => process.exit(process.exitCode ?? 0), 200).unref();
 });
 
-const encender = (...instancias: string[]) =>
-  writeFileSync(join(TRABAJO, 'instances', 'pd-ecos-telefono.json'), JSON.stringify({ instancias }));
+const apagar = (...apagadas: string[]) =>
+  writeFileSync(join(TRABAJO, 'instances', 'pd-ecos-telefono.json'), JSON.stringify({ apagadas }));
 
-describe('qué números lo tienen encendido (pd-ecos-telefono.json)', () => {
+describe('todos nacen encendidos, menos los apagados a propósito (pd-ecos-telefono.json)', () => {
   const carpeta = mkdtempSync(join(tmpdir(), 'ecos-lista-'));
   const ruta = join(carpeta, 'pd-ecos-telefono.json');
   after(() => rmSync(carpeta, { recursive: true, force: true }));
 
-  it('sin archivo, ninguno', () => {
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 1_000), false);
+  it('sin archivo, cualquiera, también uno recién vinculado', () => {
+    assert.equal(modulos.ecos.ecoEncendido('Una clínica nueva', carpeta, 1_000), true);
   });
 
-  it('se relee solo: a los 30 s ya cuenta, y solo el que está en la lista', () => {
-    writeFileSync(ruta, JSON.stringify({ instancias: ['Zenithe 1 - API'] }));
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 2_000), false, 'todavía vale lo leído antes');
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 40_000), true);
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 2 - API', carpeta, 40_000), false);
+  it('se relee solo: a los 30 s ya cuenta, y solo se apaga el que está en la lista', () => {
+    writeFileSync(ruta, JSON.stringify({ apagadas: ['Zenithe 1 - API'] }));
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 2_000), true, 'todavía vale lo leído antes');
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 40_000), false);
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 2 - API', carpeta, 40_000), true);
   });
 
-  it('una errata en el archivo NO apaga los que ya estaban', () => {
-    writeFileSync(ruta, '{ "instancias": ["Zenithe 1 - API", }');
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 80_000), true);
+  it('una errata en el archivo NO enciende el que estaba apagado, ni apaga los demás', () => {
+    writeFileSync(ruta, '{ "apagadas": ["Zenithe 1 - API", }');
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 80_000), false);
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 2 - API', carpeta, 80_000), true);
   });
 
-  it('borrar el archivo sí los apaga', () => {
+  it('borrar el archivo los enciende todos', () => {
     rmSync(ruta);
-    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 120_000), false);
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 120_000), true);
+  });
+
+  it('con el archivo de antes (la lista de los encendidos) no se apaga ninguno', () => {
+    writeFileSync(ruta, JSON.stringify({ instancias: ['Zenithe 1 - API'] }));
+    assert.equal(modulos.ecos.ecoEncendido('Zenithe 1 - API', carpeta, 160_000), true);
+    assert.equal(modulos.ecos.ecoEncendido('Una clínica nueva', carpeta, 160_000), true);
   });
 });
 
@@ -223,7 +230,7 @@ const valor = (ecos: any[], contacts: any = [FICHA]) => ({ messaging_product: 'w
 
 describe('el mensaje del teléfono, ya en su número', () => {
   const nombre = 'Zenithe 1 - API';
-  before(() => encender(nombre));
+  before(() => apagar('Un número apagado'));
 
   it('🔴 entra en Chatwoot como SALIENTE, en el chat del paciente, y queda enlazado en la base', async () => {
     const { n, visto } = numero([], nombre);
@@ -304,8 +311,8 @@ describe('el mensaje del teléfono, ya en su número', () => {
     assert.equal(visto.estados[0].status, 'DELETED');
   });
 
-  it('🔴 un número que no está en la lista (los de los bots) no hace NADA', async () => {
-    const { n, visto } = numero([], 'Número de Vicky');
+  it('un número apagado a propósito no hace NADA', async () => {
+    const { n, visto } = numero([], 'Un número apagado');
     await n.recibirEcosDelTelefono(valor([eco()]));
     assert.deepEqual([visto.chatwoot, visto.creados, visto.avisos], [[], [], []]);
   });
